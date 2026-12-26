@@ -1,0 +1,123 @@
+name: Release
+
+# Builds SurveyX Terrain & Sections for Windows and publishes it here as a release with
+# latest.json, which the Survey Toolkit reads: {"version": "...", "sha256": "..."}.
+#
+# The code is in the private repository SOURCE_REPO. It is built here because GitHub Actions is
+# free for public repositories. The secret SOURCE_TOKEN is a fine-grained token with
+# "Contents: Read" on SOURCE_REPO only; it is used for the checkout and nothing else, and is not
+# kept in the checkout. Only people who can run workflows here (the owner) can start a release.
+#
+# Start it from Actions > Release > Run workflow with the version, which must match
+# package.json in SOURCE_REPO. The description comes from docs/RELEASE-<version>.md there.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, for example 0.3.0 (must match package.json)'
+        required: true
+      ref:
+        description: 'Branch, tag or commit of the code to build'
+        required: false
+        default: 'main'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: Asjad-Mehmood/surveyx-terrain-sections
+
+jobs:
+  release:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      CGO_ENABLED: '0'
+    steps:
+      - name: Check the source token is set
+        shell: bash
+        env:
+          HAS_TOKEN: ${{ secrets.SOURCE_TOKEN != '' }}
+        run: |
+          if [ "$HAS_TOKEN" != "true" ]; then echo "::error::The secret SOURCE_TOKEN is not set, so the private code can't be read."; exit 1; fi
+
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+
+      - name: Work out the version
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          v="${INPUT_VERSION#v}"
+          if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::The version must look like 1.2.3, not '$v'"; exit 1; fi
+          p=$(node -p "require('./package.json').version")
+          if [ "$v" != "$p" ]; then echo "::error::Releasing $v but package.json says $p. Change package.json first."; exit 1; fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "TAG=v$v" >> "$GITHUB_ENV"
+          if [ -f "docs/RELEASE-$v.md" ]; then cp "docs/RELEASE-$v.md" "$RUNNER_TEMP/notes.md"; else echo "SurveyX Terrain & Sections $v" > "$RUNNER_TEMP/notes.md"; fi
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: desktop/terrain/windows/go.mod
+          cache-dependency-path: desktop/terrain/windows/go.sum
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Build the app's page and run the tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm ci
+          npm run typecheck
+          npm run build
+          python -m pip install ezdxf==1.4.2 shapely==2.0.7
+          $env:SURVEYX_PYTHON = (Get-Command python.exe).Source
+          npm test
+
+      - name: Build the Windows installer
+        working-directory: desktop/terrain/windows
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          go build -trimpath -ldflags '-H=windowsgui -s -w' -o dist/SurveyXTerrainSections.exe .
+          choco install nsis --yes --no-progress
+          $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
+          & $makensis /V2 "/DVERSION=$env:VERSION" installer.nsi
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS build failed.' }
+          if (-not (Test-Path dist/SurveyXTerrainSections-Setup.exe)) { throw 'The installer was not created.' }
+
+      - name: Write latest.json and SHA256SUMS.txt
+        working-directory: desktop/terrain/windows/dist
+        run: |
+          $h = (Get-FileHash SurveyXTerrainSections-Setup.exe -Algorithm SHA256).Hash.ToLower()
+          '{"version":"' + $env:VERSION + '","sha256":"' + $h + '"}' | Set-Content latest.json -Encoding ascii
+          "$h  SurveyXTerrainSections-Setup.exe" | Set-Content SHA256SUMS.txt -Encoding ascii
+          Get-Content latest.json
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ github.repository }}
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          name: Terrain & Sections ${{ env.TAG }}
+          body_path: ${{ runner.temp }}/notes.md
+          make_latest: true
+          files: |
+            desktop/terrain/windows/dist/SurveyXTerrainSections-Setup.exe
+            desktop/terrain/windows/dist/latest.json
+            desktop/terrain/windows/dist/SHA256SUMS.txt

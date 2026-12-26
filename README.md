@@ -17,8 +17,9 @@ administrator rights.
 | File | What it is |
 |---|---|
 | `SurveyXTerrainSections-Setup.exe` | The Windows installer (64-bit) |
-| `latest.json` | The version and the installer's SHA-256, read by the Survey Toolkit and the program's update check |
+| `latest.json` | The version and the installer's SHA-256, read by the Survey Toolkit |
 | `SHA256SUMS.txt` | The installer's SHA-256, to check the download yourself |
 
-Releases here are published automatically by the program's build; please don't upload files
-by hand. The source code is kept in a private repository.
+Releases here are published by this repository's Release workflow (Actions > Release > Run
+workflow), which builds the program from its private source repository; please don't upload
+files by hand.
