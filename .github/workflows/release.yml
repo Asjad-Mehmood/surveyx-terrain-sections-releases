@@ -146,7 +146,7 @@ jobs:
     needs: release
     # after the Windows job (which creates the release), or alone with mac_only
     if: ${{ !cancelled() && (needs.release.result == 'success' || (inputs.mac_only && needs.release.result == 'skipped')) }}
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - name: Check the source token is set
