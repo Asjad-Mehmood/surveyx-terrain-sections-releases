@@ -1,7 +1,11 @@
 name: Release
 
-# Builds SurveyX Terrain & Sections for Windows and publishes it here as a release with
-# latest.json, which the Survey Toolkit reads: {"version": "...", "sha256": "..."}.
+# Builds SurveyX Terrain & Sections for Windows and for Mac and publishes both here as one
+# release, which the Survey Toolkit reads:
+#   Windows: SurveyXTerrainSections-Setup.exe and latest.json {"version": "...", "sha256": "..."}
+#   Mac:     SurveyXTerrainSections-mac.zip (the .app, Apple silicon and Intel) and
+#            latest-mac.json {"version": "...", "sha256": "...", "app": "SurveyX Terrain & Sections.app"}
+# The Mac app is ad-hoc signed, not notarised (no Apple Developer ID yet).
 #
 # The code is in the private repository SOURCE_REPO. It is built here because GitHub Actions is
 # free for public repositories. The secret SOURCE_TOKEN is a fine-grained token with
@@ -20,6 +24,11 @@ on:
         description: 'Branch, tag or commit of the code to build'
         required: false
         default: 'main'
+      mac_only:
+        description: 'Only add the Mac app to an existing release (keeps its Windows installer)'
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
@@ -33,6 +42,7 @@ env:
 
 jobs:
   release:
+    if: ${{ !inputs.mac_only }}
     runs-on: windows-2025
     timeout-minutes: 30
     env:
@@ -131,3 +141,93 @@ jobs:
             desktop/terrain/windows/dist/SurveyXTerrainSections-Setup.exe
             desktop/terrain/windows/dist/latest.json
             desktop/terrain/windows/dist/SHA256SUMS.txt
+
+  mac:
+    needs: release
+    # after the Windows job (which creates the release), or alone with mac_only
+    if: ${{ !cancelled() && (needs.release.result == 'success' || (inputs.mac_only && needs.release.result == 'skipped')) }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Check the source token is set
+        env:
+          HAS_TOKEN: ${{ secrets.SOURCE_TOKEN != '' }}
+        run: |
+          if [ "$HAS_TOKEN" != "true" ]; then echo "::error::The secret SOURCE_TOKEN is not set, so the private code can't be read."; exit 1; fi
+
+      - uses: actions/checkout@v6
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ inputs.ref }}
+          token: ${{ secrets.SOURCE_TOKEN }}
+          persist-credentials: false
+
+      - name: Work out the version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          MAC_ONLY: ${{ inputs.mac_only }}
+        run: |
+          set -euo pipefail
+          v="${INPUT_VERSION#v}"
+          if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then echo "::error::The version must look like 1.2.3, not '$v'"; exit 1; fi
+          p=$(node -p "require('./package.json').version")
+          if [ "$v" != "$p" ]; then echo "::error::Releasing $v but package.json says $p. Change package.json first."; exit 1; fi
+          if [ "$MAC_ONLY" = "true" ] && ! gh release view "v$v" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Mac only: there is no release v$v here to add the Mac app to."; exit 1
+          fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "TAG=v$v" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+
+      - name: Build the app's page
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build the Mac app (Apple silicon and Intel)
+        run: |
+          set -euo pipefail
+          echo "$VERSION" > desktop/terrain/mac/VERSION
+          UNIVERSAL=1 bash desktop/terrain/mac/build.sh ../windows/assets --no-open
+          mkdir -p build && mv "desktop/terrain/mac/SurveyX Terrain & Sections.app" build/
+          APP="build/SurveyX Terrain & Sections.app"
+          codesign --verify --verbose "$APP"
+          lipo "$APP/Contents/MacOS/SurveyXTerrainSections" -verify_arch arm64 x86_64
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$VERSION"
+
+      - name: Start the app once (it must open its window and page)
+        run: |
+          set -euo pipefail
+          "build/SurveyX Terrain & Sections.app/Contents/MacOS/SurveyXTerrainSections" & PID=$!
+          ok=no
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:47641/ | grep -q "Terrain"; then ok=yes; echo "page served"; break; fi
+            sleep 1
+          done
+          kill $PID || true
+          test "$ok" = yes
+
+      - name: Zip it and write latest-mac.json
+        run: |
+          set -euo pipefail
+          cd build
+          ditto -c -k --keepParent "SurveyX Terrain & Sections.app" SurveyXTerrainSections-mac.zip
+          h=$(shasum -a 256 SurveyXTerrainSections-mac.zip | cut -d' ' -f1)
+          printf '{"version":"%s","sha256":"%s","app":"SurveyX Terrain & Sections.app"}\n' "$VERSION" "$h" > latest-mac.json
+          echo "$h  SurveyXTerrainSections-mac.zip" > SHA256SUMS-mac.txt
+          cat latest-mac.json
+
+      - name: Add the Mac app to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          repository: ${{ github.repository }}
+          tag_name: ${{ env.TAG }}
+          files: |
+            build/SurveyXTerrainSections-mac.zip
+            build/latest-mac.json
+            build/SHA256SUMS-mac.txt
