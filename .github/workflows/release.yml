@@ -93,8 +93,18 @@ jobs:
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           New-Item -ItemType Directory -Path dist -Force | Out-Null
-          go build -trimpath -ldflags '-H=windowsgui -s -w' -o dist/SurveyXTerrainSections.exe .
+          $dist = (Resolve-Path dist).Path
+          # Defender on the build machine can take a freshly built, unsigned program for a threat
+          # and remove it; the build folder is only ever this build's output
+          try { Add-MpPreference -ExclusionPath $dist -ErrorAction Stop; Write-Host "Defender skips $dist" } catch { Write-Host "Defender exclusion not set: $_" }
           choco install nsis --yes --no-progress
+          go build -v -trimpath -ldflags '-H=windowsgui -s -w' -o "$dist\SurveyXTerrainSections.exe" .
+          if ($LASTEXITCODE -ne 0) { throw 'go build failed.' }
+          Get-ChildItem $dist | Format-Table Name, Length
+          if (-not (Test-Path "$dist\SurveyXTerrainSections.exe")) {
+            Get-MpThreatDetection -ErrorAction SilentlyContinue | Format-List
+            throw 'go build reported success but SurveyXTerrainSections.exe is missing.'
+          }
           $makensis = Join-Path ${env:ProgramFiles(x86)} 'NSIS/makensis.exe'
           & $makensis /V2 "/DVERSION=$env:VERSION" installer.nsi
           if ($LASTEXITCODE -ne 0) { throw 'NSIS build failed.' }
