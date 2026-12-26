@@ -223,11 +223,12 @@ jobs:
           cat latest-mac.json
 
       - name: Add the Mac app to the release
-        uses: softprops/action-gh-release@v2
-        with:
-          repository: ${{ github.repository }}
-          tag_name: ${{ env.TAG }}
-          files: |
-            build/SurveyXTerrainSections-mac.zip
-            build/latest-mac.json
-            build/SHA256SUMS-mac.txt
+        # only adds (or replaces) these files: the release's notes and Windows installer stay as they are
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd build
+          gh release upload "$TAG" SurveyXTerrainSections-mac.zip latest-mac.json SHA256SUMS-mac.txt \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
